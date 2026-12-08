@@ -1,248 +1,243 @@
-"""Exact 0/1 knapsack batch solver (make.fun u-hamsyh-0-1-knapsack-blitz).
+#!/usr/bin/env python3
+"""0/1 Knapsack Blitz -- exact batch solver for make.fun (Python 3.13, stdlib).
 
-Reads every /input/<id>.in batch and writes one optimal value per case to
-/output/<id>.out. Each case is dispatched to the cheapest exact method its
-bounds allow: capacity DP, value DP, meet-in-the-middle, or the trivial
-"everything fits" sum.
+Contract: run once per test. The batch lives in /input/<id>.in (the only file
+there); one optimal value per case goes to /output/<id>.out.
+
+    python3 main.py [input_dir] [output_dir]
+
+Each case is first reduced to its usable items, then routed to the cheapest
+exact method its shape allows:
+
+  * everything-fits sum      when the usable items' total weight fits W
+  * capacity DP (map/max)    when n * W is small
+  * value DP (map/min)       when n * total value is small
+  * meet-in-the-middle       when n is small but both axes are huge
+  * branch and bound         defensive fallback for anything else
+
+Every route is exact; speed comes from pushing the inner loops into C
+(map over list slices) and from provably-safe reductions.
 """
 
 import os
 import sys
 from bisect import bisect_right
-from math import gcd
 
-CELL_BUDGET = 2_000_000
-INF = 1 << 60
+CELL_BUDGET = 2_000_000   # cells a DP table may hold before we look elsewhere
+INF = 1 << 62
 
 
-def _reduce_by_weight(items, W):
-    """Keep only the best W//w values for each weight w.
+# ---------------------------------------------------------------- reductions
 
-    A solution can hold at most W//w items of weight w, so dropping the
-    rest is exact.  Collapses 20k near-duplicate items into a few hundred.
+def trim_by_weight(items, W):
+    """Keep at most W//w copies of each weight class, best values first.
+
+    A feasible solution holds at most floor(W / w) items of weight w, so the
+    rest of a weight class is provably useless. Collapses armies of
+    near-duplicates (N=20000, W=60 becomes ~250 items) before any DP.
     """
     groups = {}
     for w, v in items:
-        if w > W or v == 0:
-            continue
         bucket = groups.get(w)
         if bucket is None:
             groups[w] = [v]
         else:
             bucket.append(v)
-    reduced = []
+    kept = []
     for w, values in groups.items():
-        keep = W // w
-        if len(values) > keep:
+        limit = W // w
+        if len(values) > limit:
             values.sort(reverse=True)
-            del values[keep:]
-        reduced.extend((w, v) for v in values)
-    return reduced
+            del values[limit:]
+        kept.extend((w, v) for v in values)
+    return kept
 
+
+# ---------------------------------------------------------------- solvers
 
 def solve_capacity(items, W):
-    """DP over capacities. Exact when n * W is small."""
-    if len(items) > 4 * W:
-        items = _reduce_by_weight(items, W)
+    """dp[c] = best value with total weight <= c. One C-level pass per item."""
+    if len(items) > 2 * W:
+        items = trim_by_weight(items, W)
     dp = [0] * (W + 1)
     for w, v in items:
-        if w > W or v == 0:
-            continue
-        # dp[c] = max(dp[c], dp[c - w] + v), one pass over the tail.
-        dp[w:] = [b if b > a + v else a + v for a, b in zip(dp, dp[w:])]
+        # dp[c] <- max(dp[c], dp[c-w] + v) for c in [w, W]; reads see the
+        # pre-item table because the map is fully built before assignment.
+        dp[w:] = list(map(max, dp[w:], map(v.__add__, dp[:len(dp) - w])))
     return dp[W]
 
 
-def solve_value(items, W, total_value):
-    """DP over values. Exact when n * total_value is small."""
-    V = total_value
+def solve_value(items, W, V):
+    """dp[u] = least weight reaching value >= u; answer via binary search."""
     dp = [0] + [INF] * V
     for w, v in items:
-        if v == 0:
-            continue
-        # dp[u] = min(dp[u], dp[u - v] + w), one pass over the tail.
-        dp[v:] = [b if b < a + w else a + w for a, b in zip(dp, dp[v:])]
-    for u in range(V, -1, -1):
-        if dp[u] <= W:
-            return u
-    return 0
+        # dp[u] <- min(dp[u], dp[u-v] + w) for u in [v, V]: the item stacked
+        # on a pre-item state (old-table reads keep the item 0/1). Ranges
+        # below v are covered by the item alone. Both updates keep dp
+        # non-decreasing, so the last reachable value is a bisect away.
+        if v <= V:
+            dp[v:] = list(map(min, dp[v:], map(w.__add__, dp[:V + 1 - v])))
+        hi = v if v < V else V
+        t = bisect_right(dp, w, 1, hi)
+        if t < hi:
+            dp[t:hi] = [w] * (hi - t)
+    return bisect_right(dp, W) - 1
 
 
-def _half_states(half, W, cap=70_000):
-    """Pareto frontier of one half's subset states (weight <= W).
+def _half_frontier(half, W, cap):
+    """Pareto frontier (weight, value) of one half's subsets, or None on blowup.
 
-    Pruning after every item keeps the state list tiny on real data (a few
-    hundred entries even for 40 items), so the sweep stays cheap.  Returns
-    None when the frontier outgrows the cap, letting the caller fall back.
+    Frontier states have weight <= W and strictly increasing value as weight
+    grows, so any dominated subset is provably never part of a better pairing.
+    Pruning after every item keeps the list small on real data.
     """
     states = [(0, 0)]
     for w, v in half:
-        if w > W or v == 0:
-            continue
-        merged = states + [(pw + w, pv + v) for pw, pv in states if pw + w <= W]
-        if len(merged) > cap:
+        grown = states + [(cw + w, cv + v) for cw, cv in states if cw + w <= W]
+        if len(grown) > cap:
             return None
-        merged.sort()
+        grown.sort()
         pruned = []
         best = -1
-        for pw, pv in merged:
-            if pv > best:
-                best = pv
-                pruned.append((pw, pv))
+        for cw, cv in grown:
+            if cv > best:
+                best = cv
+                pruned.append((cw, cv))
         states = pruned
-    return [s[0] for s in states], [s[1] for s in states]
+    return states
 
 
 def solve_mitm(items, W):
-    """Meet in the middle over two pruned halves; None if a half overflows."""
+    """Meet in the middle over two pruned frontiers; None if a half overflows."""
     cut = len(items) // 2
-    left = _half_states(items[:cut], W)
+    left = _half_frontier(items[:cut], W, 150_000)
     if left is None:
         return None
-    right = _half_states(items[cut:], W)
+    right = _half_frontier(items[cut:], W, 150_000)
     if right is None:
         return None
-    left_w, left_v = left
-    right_w, right_v = right
-    answer = 0
-    for pw, pv in zip(left_w, left_v):
-        slot = bisect_right(right_w, W - pw) - 1
+    left_w = [s[0] for s in left]
+    left_v = [s[1] for s in left]
+    best = 0
+    for rw, rv in right:
+        slot = bisect_right(left_w, W - rw) - 1
         if slot >= 0:
-            total = pv + right_v[slot]
-            if total > answer:
-                answer = total
-    return answer
+            total = rv + left_v[slot]
+            if total > best:
+                best = total
+    return best
 
 
-def solve_greedy(items, W):
-    """Ratio-greedy last resort; only reached when no exact bound applies."""
-    ranked = sorted(items, key=lambda it: it[1] / it[0] if it[0] else float("inf"), reverse=True)
-    total = 0
-    for w, v in ranked:
-        if w <= W:
-            W -= w
-            total += v
-    return total
+def solve_bnb(items, W):
+    """Branch and bound on the value/weight ratio; exact, last-resort route."""
+    items = sorted(items, key=lambda it: it[1] / it[0], reverse=True)
+    n = len(items)
 
+    def bound(i, room):
+        # greedy fractional fill of items[i:] into room: an optimistic value
+        gain = 0.0
+        while i < n:
+            w, v = items[i]
+            if w <= room:
+                gain += v
+                room -= w
+                i += 1
+            else:
+                gain += v * (room / w) if w else v
+                break
+        return gain
 
-def solve_frontier(items, W, cap=3_000):
-    """Pareto-frontier sweep; defensive fallback with a hard state cap."""
-    states = [(0, 0)]
-    for w, v in items:
-        if w > W or v == 0:
+    best = 0
+    stack = [(0, W, 0)]
+    while stack:
+        i, room, val = stack.pop()
+        if val > best:
+            best = val
+        if i >= n or room <= 0:
             continue
-        merged = states + [(pw + w, pv + v) for pw, pv in states if pw + w <= W]
-        if len(merged) > cap:
-            return solve_greedy(items, W)
-        merged.sort()
-        pruned = []
-        running = -1
-        for pw, pv in merged:
-            if pv > running:
-                running = pv
-                pruned.append((pw, pv))
-        states = pruned
-    return states[-1][1]
+        if val + bound(i, room) <= best:
+            continue
+        w, v = items[i]
+        if w <= room:
+            stack.append((i + 1, room - w, val + v))
+        stack.append((i + 1, room, val))
+    return best
 
 
-def solve_case(W, items):
-    base = 0
+# ---------------------------------------------------------------- dispatch
+
+def solve_case(ws, vs, W):
+    # Whole-batch shortcut: if every item together fits, everything is taken.
+    total_w = sum(ws)
+    if total_w <= W:
+        return sum(vs)
+
+    base = 0          # value of zero-weight items, which are always free
     usable = []
-    for w, v in items:
-        if w > W or v <= 0:
-            continue
-        if w == 0:  # free value, always taken
-            base += v
-        else:
-            usable.append((w, v))
+    for w, v in zip(ws, vs):
+        if w <= W and v > 0:
+            if w:
+                usable.append((w, v))
+            else:
+                base += v
     if not usable:
         return base
-    n = len(usable)
-    total_w = 0
-    total_v = 0
-    for w, v in usable:
-        total_w += w
-        total_v += v
-    if total_w <= W:
+
+    total_w = sum(w for w, _ in usable)
+    total_v = sum(v for _, v in usable)
+    if total_w <= W:              # the usable set itself fits
         return base + total_v
+    n = len(usable)
     if n == 1:
         return base + usable[0][1]
 
-    # All weights sharing a factor g lets the capacity axis shrink by g.
-    g = 0
-    for w, _ in usable:
-        g = gcd(g, w)
-        if g == 1:
-            break
-    if g > 1:
-        W //= g
-        usable = [(w // g, v) for w, v in usable]
-
-    choice = None
-    cost = None
-    if n <= 80:
-        # Pruned meet-in-the-middle: measured cost grows like n^2, far below
-        # the 2^n worst case, and it beats a wide DP on small item counts.
-        choice = "mitm"
-        cost = 6 * n * n
-    if n * W <= CELL_BUDGET:
-        c = n * W
-        if cost is None or c < cost:
-            choice, cost = "cap", c
-    if n * total_v <= CELL_BUDGET:
-        c = n * total_v
-        if cost is None or c < cost:
-            choice, cost = "val", c
-    if choice == "mitm":
+    cost_cap = n * W
+    cost_val = n * total_v
+    if cost_cap <= CELL_BUDGET or cost_val <= CELL_BUDGET or n <= 34:
+        if cost_cap <= CELL_BUDGET and (cost_cap <= cost_val or n > 34):
+            return base + solve_capacity(usable, W)
+        if cost_val <= CELL_BUDGET:
+            return base + solve_value(usable, W, total_v)
         answer = solve_mitm(usable, W)
         if answer is not None:
             return base + answer
-        choice = None
-    if choice == "cap":
-        return base + solve_capacity(usable, W)
-    if choice == "val":
-        return base + solve_value(usable, W, total_v)
-    # Unreachable under the brief's four bounds; stay bounded regardless.
-    if n * W <= 20_000_000:
-        return base + solve_capacity(usable, W)
-    if n * total_v <= 20_000_000:
-        return base + solve_value(usable, W, total_v)
-    return base + solve_frontier(usable, W)
+    if n <= 60:
+        return base + solve_bnb(usable, W)
+    # Unreachable under the brief's four-bound guarantee; greedy only keeps
+    # the run finite if a batch ever violates it.
+    taken = 0
+    room = W
+    for w, v in sorted(usable, key=lambda it: it[1] / it[0], reverse=True):
+        if w <= room:
+            room -= w
+            taken += v
+    return base + taken
 
 
-def run_batch(path):
-    with open(path, "rb") as fh:
-        tokens = fh.read().split()
-    numbers = list(map(int, tokens))
-    pos = 0
-    t = numbers[pos] if numbers else 0
-    pos += 1
-    answers = []
-    for _ in range(t):
-        n = numbers[pos]
-        W = numbers[pos + 1]
-        pos += 2
-        items = []
-        for _ in range(n):
-            items.append((numbers[pos], numbers[pos + 1]))
-            pos += 2
-        answers.append(solve_case(W, items))
-    return answers
-
+# ---------------------------------------------------------------- driver
 
 def main(argv):
     in_dir = argv[1] if len(argv) > 1 else "/input"
     out_dir = argv[2] if len(argv) > 2 else "/output"
-    if not os.path.isdir(in_dir):
-        sys.stderr.write("input dir not found: %s\n" % in_dir)
-        return 2
     os.makedirs(out_dir, exist_ok=True)
-    names = sorted(f for f in os.listdir(in_dir) if f.endswith(".in"))
-    if not names:
-        sys.stderr.write("no .in files in %s\n" % in_dir)
-        return 2
-    for name in names:
-        answers = run_batch(os.path.join(in_dir, name))
+
+    for name in os.listdir(in_dir):
+        if not name.endswith(".in"):
+            continue
+        with open(os.path.join(in_dir, name), "rb") as fh:
+            nums = list(map(int, fh.read().split()))
+        pos = 0
+        count = nums[pos] if nums else 0
+        pos += 1
+        answers = []
+        for _ in range(count):
+            n = nums[pos]
+            W = nums[pos + 1]
+            pos += 2
+            end = pos + 2 * n
+            chunk = nums[pos:end]
+            pos = end
+            answers.append(solve_case(chunk[0::2], chunk[1::2], W))
         out_path = os.path.join(out_dir, name[:-3] + ".out")
         with open(out_path, "w", newline="\n") as fh:
             fh.write("\n".join(map(str, answers)))

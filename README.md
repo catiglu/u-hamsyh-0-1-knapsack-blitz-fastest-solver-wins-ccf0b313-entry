@@ -1,8 +1,8 @@
-# knapsack-blitz-fastest-solver
+# u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313-entry
 
 [![make.fun · u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313](https://make.fun/badge/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313.svg)](https://make.fun/bounty/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313?utm_source=github&utm_medium=readme&utm_campaign=u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313)
-[![rank](https://make.fun/badge/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313/catiglu/knapsack-blitz-fastest-solver/rank.svg)](https://make.fun/bounty/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313)
-[![reward](https://make.fun/badge/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313/catiglu/knapsack-blitz-fastest-solver/reward.svg)](https://make.fun/bounty/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313?utm_source=github&utm_medium=readme&utm_campaign=u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313)
+[![rank](https://make.fun/badge/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313/catiglu/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313-entry/rank.svg)](https://make.fun/bounty/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313)
+[![reward](https://make.fun/badge/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313/catiglu/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313-entry/reward.svg)](https://make.fun/bounty/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313?utm_source=github&utm_medium=readme&utm_campaign=u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313)
 
 An exact 0/1 knapsack batch solver written for the make.fun "0/1 Knapsack Blitz:
 Fastest Solver Wins" bounty. It reads `/input/<id>.in`, writes one optimal value
@@ -44,6 +44,8 @@ and large-item cases go to whichever DP axis is narrow.
 
 ## Hidden-test replicas
 
+`tests/bench_replica.py` regenerates the ten batches in the official whitespace-tolerant format (one `w v` pair per item line) and times each against its cap; `tests/crosscheck.py` independently verifies every generated answer against brute force and a separate meet-in-the-middle oracle.
+
 `tests/edge_cases.py` rebuilds the sixteen hand-made edge cases the brief lists
 (empty input, zero capacity, every item too heavy, an item that fits exactly,
 zero values, four equal items, a case where density-greedy loses, a case where
@@ -62,16 +64,16 @@ Measured on this machine, one process per batch, Python start included:
 
 | batch | cases | time |
 | --- | --- | --- |
-| 16 edge cases | 16 | 0.06 s |
-| 1,500 small | 1,500 | 0.07 s |
-| 15,000-item all-fit | 5 | 0.11 s |
-| 20,000 items, 250 usable | 1 | 0.12 s |
-| 40 mixed | 30 | 0.08 s |
-| 26/28/30 items | 10 | 0.05 s |
-| N = 150, W = 8,000 | 4 | 0.11 s |
-| N = 20,000, W = 60 | 1 | 0.12 s |
-| W from 500 to 800 | 20 | 0.13 s |
-| N = 500, value DP | 2 | 0.18 s |
+| f01-edges | 16 | 0.06 s |
+| f02-small | 1,500 | 0.09 s |
+| f03-allfit | 3 | 0.08 s |
+| f04-fewusable | 1 | 0.08 s |
+| f05-mixed | 40 | 0.07 s |
+| f06-mitm | 10 | 0.09 s |
+| f07-vplusw | 1 | 0.20 s |
+| f08-w60 | 1 | 0.09 s |
+| f09-mid | 20 | 0.23 s |
+| f10-fewvalues | 2 | 0.30 s |
 
 Every batch is at least eight times inside its cap, which leaves room for the
 graders' slower machines. Running the same input twice writes identical bytes.

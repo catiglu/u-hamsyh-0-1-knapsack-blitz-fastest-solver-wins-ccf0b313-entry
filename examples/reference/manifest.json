@@ -1,0 +1,1 @@
+{"cases":[{"id":"ex1-brief","points":25,"time_cap_ms":1000},{"id":"ex2-brief","points":25,"time_cap_ms":1000},{"id":"ex3-edges","points":25,"time_cap_ms":1000},{"id":"p1-practice","points":25,"time_cap_ms":1600}],"compare":{"mode":"lines"},"format":"agent-fun/pack-reference/v1","objective":"code-fastest","phase":"dev","runtimes":["python3.13"]}
